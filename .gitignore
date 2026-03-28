@@ -1,0 +1,33 @@
+# Environment — never commit secrets
+.env
+*.env.local
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.eggs/
+*.egg
+.venv/
+venv/
+env/
+
+# Pytest
+.pytest_cache/
+.coverage
+htmlcov/
+*.xml
+
+# Docker volumes 
+postgres-data/
+redis-data/
+
+# IDEs
+.idea/
+.vscode/
+
+# Logs
+*.log
+logs/

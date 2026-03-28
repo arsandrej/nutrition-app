@@ -1,0 +1,204 @@
+version: "3.9"
+
+# ─────────────────────────────────────────────────────────────────
+# NutriAPI — Full stack Docker Compose
+#
+# Services:
+#   api-gateway      :8000  — public-facing FastAPI gateway
+#   parser-service   :8001  — food text parser
+#   nutrition-service:8002  — USDA/OFF resolver + nutrient scaler
+#   conversion-service:8003 — unit → grams converter
+#   recipe-service   :8004  — recipe aggregation + saved recipes
+#   postgres         :5432  — primary data store
+#   redis            :6379  — cache + recipe index
+#
+# Usage:
+#   1. Ensure Docker and Docker Compose are installed.
+#   2. Create a .env file in the root directory with necessary environment variables (see .env.example).
+#   3. Run `docker-compose up --build` to start all services.
+#   4. Access the API gateway at http://localhost:8000.
+#
+# Environment variables are loaded from the .env file in the root directory.
+# ─────────────────────────────────────────────────────────────────
+
+x-common-env: &common-env
+  REDIS_URL:              redis://redis:6379/0
+  PARSER_SERVICE_URL:     http://parser-service:8001
+  NUTRITION_SERVICE_URL:  http://nutrition-service:8002
+  CONVERSION_SERVICE_URL: http://conversion-service:8003
+  RECIPE_SERVICE_URL:     http://recipe-service:8004
+
+x-service-defaults: &service-defaults
+  restart: unless-stopped
+  networks:
+    - nutriapi-net
+
+services:
+
+  # ── Public gateway ───────────────────────────────────────────
+  api-gateway:
+    <<: *service-defaults
+    build:
+      context: .
+      dockerfile: services/api-gateway/Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      <<: *common-env
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-*}
+    depends_on:
+      parser-service:
+        condition: service_healthy
+      nutrition-service:
+        condition: service_healthy
+      conversion-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health/ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    labels:
+      com.nutriapi.service: "api-gateway"
+
+  # ── Parser ───────────────────────────────────────────────────
+  parser-service:
+    <<: *service-defaults
+    build:
+      context: .
+      dockerfile: services/parser-service/Dockerfile
+    ports:
+      - "8001:8001"
+    environment:
+      LLM_API_URL:  ${LLM_API_URL:-}
+      LLM_API_KEY:  ${LLM_API_KEY:-}
+      LLM_MODEL:    ${LLM_MODEL:-gpt-4o-mini}
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health/ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 8s
+    labels:
+      com.nutriapi.service: "parser"
+
+  # ── Nutrition (USDA + OFF) ────────────────────────────────────
+  nutrition-service:
+    <<: *service-defaults
+    build:
+      context: .
+      dockerfile: services/nutrition-service/Dockerfile
+    ports:
+      - "8002:8002"
+    environment:
+      USDA_API_KEY:    ${USDA_API_KEY:-DEMO_KEY}
+      REDIS_URL:       redis://redis:6379/0
+      CACHE_TTL_SECONDS: ${CACHE_TTL_SECONDS:-86400}
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8002/health/ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    labels:
+      com.nutriapi.service: "nutrition"
+
+  # ── Conversion ───────────────────────────────────────────────
+  conversion-service:
+    <<: *service-defaults
+    build:
+      context: .
+      dockerfile: services/conversion-service/Dockerfile
+    ports:
+      - "8003:8003"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8003/health/ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 8s
+    labels:
+      com.nutriapi.service: "conversion"
+
+  # ── Recipe ───────────────────────────────────────────────────
+  recipe-service:
+    <<: *service-defaults
+    build:
+      context: .
+      dockerfile: services/recipe-service/Dockerfile
+    ports:
+      - "8004:8004"
+    environment:
+      <<: *common-env
+      REDIS_URL: redis://redis:6379/1
+    depends_on:
+      redis:
+        condition: service_healthy
+      parser-service:
+        condition: service_healthy
+      nutrition-service:
+        condition: service_healthy
+      conversion-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8004/health/ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    labels:
+      com.nutriapi.service: "recipe"
+
+  # ── PostgreSQL ───────────────────────────────────────────────
+  postgres:
+    <<: *service-defaults
+    image: postgres:16-alpine
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB:       ${POSTGRES_DB:-nutriapi}
+      POSTGRES_USER:     ${POSTGRES_USER:-nutriapi}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nutriapi_dev_password}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-nutriapi}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    labels:
+      com.nutriapi.service: "postgres"
+
+  # ── Redis ────────────────────────────────────────────────────
+  redis:
+    <<: *service-defaults
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    command: redis-server /usr/local/etc/redis/redis.conf
+    volumes:
+      - redis-data:/data
+      - ./infra/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    labels:
+      com.nutriapi.service: "redis"
+
+# ─────────────────────────────────────────────────────────────────
+networks:
+  nutriapi-net:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  redis-data:
